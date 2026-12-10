@@ -9,8 +9,10 @@ on:
 permissions:
   contents: write
 
+# Diqqat: bu yerdagi versiya desktopApp/build.gradle.kts dagi `packageVersion`
+# bilan bir xil bo'lishi shart — pastdagi «Versiya tekshiruvi» qadami buni nazorat qiladi.
 env:
-  APP_VERSION: "2.7.4"
+  APP_VERSION: "2.8.0"
 
 jobs:
   windows:
@@ -28,6 +30,19 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
+
+      # Versiya uch joyda (workflow, build.gradle.kts, oyna sarlavhasi) yoziladi —
+      # farq bo'lsa reliz noto'g'ri nom bilan chiqmasligi uchun darhol to'xtaymiz.
+      - name: Versiya tekshiruvi
+        shell: bash
+        run: |
+          FILE_VERSION=$(sed -n 's/.*packageVersion = "\([^"]*\)".*/\1/p' desktopApp/build.gradle.kts | head -n 1)
+          TITLE_VERSION=$(sed -n 's/.*Manager v\([0-9.]*\) Pro.*/\1/p' desktopApp/src/main/kotlin/org/mexa/clube/main.kt | head -n 1)
+          echo "Workflow: $APP_VERSION | Gradle: $FILE_VERSION | Sarlavha: $TITLE_VERSION"
+          if [ "$APP_VERSION" != "$FILE_VERSION" ] || [ "$APP_VERSION" != "$TITLE_VERSION" ]; then
+            echo "::error::Versiyalar mos emas! APP_VERSION=$APP_VERSION, packageVersion=$FILE_VERSION, oyna=$TITLE_VERSION"
+            exit 1
+          fi
 
       # Testlar yig'ishni to'xtatadi: baza WAL rejimiga o'tkazildi va Windows'da
       # yozish ishlaydi, shuning uchun regressiya bo'lsa darhol bilinadi.
@@ -69,7 +84,7 @@ jobs:
         shell: bash
         run: |
           find desktopApp/build/compose/binaries -maxdepth 4 -type f \( -name "*.msi" -o -name "*.exe" \) -print
-          ls -lh "$GITHUB_WORKSPACE"/*.zip || true
+          ls -lh "$GITHUB_WORKSPACE"/BilliardClubManager-*-windows-x64.zip || true
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
@@ -79,12 +94,15 @@ jobs:
           path: |
             desktopApp/build/compose/binaries/main/msi/*.msi
             desktopApp/build/compose/binaries/main/exe/*.exe
-            BilliardClubManager-${{ env.APP_VERSION }}-windows-x64.zip
+            BilliardClubManager-*-windows-x64.zip
 
       - name: Attach to release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', env.APP_VERSION) }}
+          name: Billiard Club Manager v${{ env.APP_VERSION }}
+          # GitHub o'zi commit/PR ro'yxatidan reliz izohini yig'adi
+          generate_release_notes: true
           fail_on_unmatched_files: false
           files: |
             desktopApp/build/compose/binaries/main/msi/*.msi
