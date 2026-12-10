@@ -19,6 +19,12 @@ Bilyard xonasini boshqarish uchun desktop app.
   joriy partiya summasi hisoblanib yoziladi, taymer noldan boshlanadi.
   Har bir partiyaning vaqti/davomiyligi/summasi `📋 Ko'rish` oynasida ko'rinadi.
   Sessiya yakunida **stol hisobi = barcha partiyalar yig'indisi** (chekda ham partiyalar ro'yxati chiqadi).
+- **🔔 Eslatma (budilnik)** → stolga summa yoki vaqt chegarasi qo'yiladi va yetganda dastur xabar beradi:
+  - **Summa bo'yicha** — «stol hisobi (yoki stol + bar) 100 000 so'mga yetganda»;
+  - **Vaqt bo'yicha** — necha soatga (`1`, `1.5`, `2` ...) — shu soat o'tgach;
+  - yetganda: **ovozli signal + tray bildirishnomasi + ekranda katta dialog**
+    (stol summasi, bar va jami ko'rsatiladi), kartada esa eslatma holati (`yana 18 000 so'm` / `yana 12 daq`).
+  - bir eslatma faqat bir marta signal beradi; sessiya yopilganda/bekor qilinganda o'chiriladi.
 - `+ Bar` → ochiq sessiyaga mahsulot yozish (stok avtomatik kamayadi, yetmasa xato).
 - `🍺 Zakazlar (N)` → stolga yozilgan barcha bar zakazlarini ko'rish, o'chirish yoki yana qo'shish.
 - `Yopish` → chegirma + to'lov turi (Naqd/Karta/Click) → **chek** generatsiya.
@@ -137,13 +143,13 @@ BILLIARD_DB=/home/user/baza.db ./gradlew :desktopApp:run
 
 Tanlangan yo'l `~/.billiardapp/db_path.txt` da saqlanadi. Fayl topilmasa yoki o'qilmasa,
 dastur xavfsiz tarzda standart joyga qaytadi. Tanlashdan oldin fayl tekshiriladi:
-SQLite sarlavhasi, `PRAGMA user_version` (1..5) va `tables` jadvali mavjudligi.
+SQLite sarlavhasi, `PRAGMA user_version` (1..9) va `tables` jadvali mavjudligi.
 
 ## Loyiha strukturasi
 
 ```
-shared/src/commonMain/.../data/entity/Entities.kt   — 13 ta Room entity
-shared/src/commonMain/.../data/dao/Daos.kt          — 12 ta DAO (Flow + suspend)
+shared/src/commonMain/.../data/entity/Entities.kt   — 14 ta Room entity
+shared/src/commonMain/.../data/dao/Daos.kt          — 13 ta DAO (Flow + suspend)
 shared/src/commonMain/.../data/BilliardDatabase.kt  — RoomDatabase
 shared/src/commonMain/.../data/DatabaseBuilder.kt   — expect + BundledSQLiteDriver (WAL)
 shared/src/jvmMain/.../data/DatabaseBuilder.jvm.kt  — DatabaseLocation.activePath() (actual)
@@ -151,6 +157,7 @@ shared/src/commonMain/.../data/DatabaseLocation.kt  — portable `.db` yo'li (ex
 shared/src/jvmMain/.../data/DatabaseLocation.jvm.kt — yo'l, tekshirish, VACUUM INTO nusxa
 shared/src/commonMain/.../data/repository/         — barcha biznes operatsiyalar
 shared/src/commonMain/.../domain/Billing.kt         — tarif, format, report, check text
+shared/src/commonMain/.../domain/TableAlerts.kt     — stol eslatmalari (summa/vaqt budilniki)
 shared/src/commonMain/.../ui/screens/              — Tables, Bar, Reports, History, Settings
 shared/src/commonMain/.../ui/viewmodel/            — AppViewModel (yagona state)
 desktopApp/src/main/.../main.kt                     — Window 1280x800 + DB init

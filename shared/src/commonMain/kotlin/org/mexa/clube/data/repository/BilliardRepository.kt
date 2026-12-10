@@ -3,6 +3,8 @@ package org.mexa.clube.data.repository
 import kotlinx.coroutines.flow.Flow
 import org.mexa.clube.data.BilliardDatabase
 import org.mexa.clube.data.DatabaseLocation
+import org.mexa.clube.data.entity.ALERT_KIND_SUM
+import org.mexa.clube.data.entity.ALERT_KIND_TIME
 import org.mexa.clube.data.entity.AppSetting
 import org.mexa.clube.data.entity.BarSale
 import org.mexa.clube.data.entity.BarSaleItem
@@ -15,9 +17,11 @@ import org.mexa.clube.data.entity.MovementLog
 import org.mexa.clube.data.entity.Note
 import org.mexa.clube.data.entity.Product
 import org.mexa.clube.data.entity.SessionPart
+import org.mexa.clube.data.entity.TableAlert
 import org.mexa.clube.data.entity.TableSession
 import org.mexa.clube.domain.Billing
 import org.mexa.clube.domain.ReportSummary
+import org.mexa.clube.domain.TableAlerts
 import org.mexa.clube.domain.TopProduct
 import org.mexa.clube.domain.currentMillis
 
@@ -33,6 +37,7 @@ class BilliardRepository(
     val bookings: Flow<List<Booking>> = db.bookingDao().observeActive()
     val expenses: Flow<List<Expense>> = db.expenseDao().observeAll()
     val notes: Flow<List<Note>> = db.noteDao().observeAll()
+    val tableAlerts: Flow<List<TableAlert>> = db.tableAlertDao().observeAll()
 
     // ---------- Categories ----------
     suspend fun addCategory(rawName: String) {
@@ -190,6 +195,79 @@ class BilliardRepository(
         return part.copy(id = id)
     }
 
+    // ---------- Eslatmalar (stol «budilniki») ----------
+
+    suspend fun alertsForSession(sessionId: Long): List<TableAlert> = db.tableAlertDao().getBySession(sessionId)
+
+    /**
+     * Stolga eslatma qo'yish: [ALERT_KIND_SUM] — belgilangan summaga yetganda,
+     * [ALERT_KIND_TIME] — belgilangan vaqt (yoki «N daqiqadan keyin») kelganda.
+     */
+    suspend fun addAlert(
+        session: TableSession,
+        kind: String,
+        targetSum: Double = 0.0,
+        targetTime: Long = 0L,
+        includeBar: Boolean = true
+    ): TableAlert {
+        val now = currentMillis()
+        require(kind == ALERT_KIND_SUM || kind == ALERT_KIND_TIME) { "Eslatma turi noto'g'ri" }
+        val alert = when (kind) {
+            ALERT_KIND_SUM -> {
+                require(targetSum > 0.0) { "Eslatma summasi 0 dan katta bo'lishi kerak" }
+                val duplicate = db.tableAlertDao().getBySession(session.id).any {
+                    it.kind == ALERT_KIND_SUM && !it.fired && kotlin.math.abs(it.targetSum - targetSum) < 1.0
+                }
+                require(!duplicate) { "Bu summa uchun eslatma allaqachon qo'yilgan" }
+                TableAlert(
+                    sessionId = session.id,
+                    tableId = session.tableId,
+                    tableName = session.tableName,
+                    kind = kind,
+                    targetSum = Billing.roundToHundred(targetSum),
+                    includeBar = includeBar,
+                    createdAt = now
+                )
+            }
+            else -> {
+                require(targetTime > now) { "Eslatma vaqti hozirgi vaqtdan keyin bo'lishi kerak" }
+                val duplicate = db.tableAlertDao().getBySession(session.id).any {
+                    it.kind == ALERT_KIND_TIME && !it.fired && kotlin.math.abs(it.targetTime - targetTime) < 60_000L
+                }
+                require(!duplicate) { "Bu vaqt uchun eslatma allaqachon qo'yilgan" }
+                TableAlert(
+                    sessionId = session.id,
+                    tableId = session.tableId,
+                    tableName = session.tableName,
+                    kind = kind,
+                    targetTime = targetTime,
+                    includeBar = includeBar,
+                    createdAt = now
+                )
+            }
+        }
+        val id = db.tableAlertDao().insert(alert)
+        val saved = alert.copy(id = id)
+        log("ALERT", "${saved.tableName}: eslatma qo'yildi — ${TableAlerts.describe(saved)}", 0.0)
+        return saved
+    }
+
+    /** Eslatma bildirildi deb belgilash — qayta ovoz chiqarmasligi uchun. */
+    suspend fun fireAlert(alert: TableAlert, atMillis: Long = currentMillis()) {
+        db.tableAlertDao().markFired(alert.id, atMillis)
+        log("ALERT", "${alert.tableName}: ${TableAlerts.describe(alert)} — bildirish berildi", 0.0)
+    }
+
+    suspend fun deleteAlert(alert: TableAlert) {
+        db.tableAlertDao().deleteById(alert.id)
+        log("ALERT", "${alert.tableName}: eslatma o'chirildi (${TableAlerts.describe(alert)})", 0.0)
+    }
+
+    /** Ochiq sessiyasi yo'q eski eslatmalarni tozalash (dastur qulagan bo'lsa). */
+    suspend fun cleanupAlerts() {
+        db.tableAlertDao().deleteOrphans()
+    }
+
     suspend fun barItemsForSession(sessionId: Long): List<BarSaleItem> {
         val sales = db.barSaleDao().getBySession(sessionId)
         if (sales.isEmpty()) return emptyList()
@@ -245,6 +323,8 @@ class BilliardRepository(
             totalSum = total
         )
         db.sessionDao().update(closed)
+        // Sessiya yakunlandi — unga qo'yilgan eslatmalar ham kerak emas.
+        db.tableAlertDao().deleteBySession(session.id)
         // Stolga yozilgan bar savdolari shu paytda to'langan hisoblanadi:
         // hisobotda ular stol yopilgan kunga kiradi va bir marta hisoblanadi.
         db.barSaleDao().closeForSession(session.id, now)
@@ -281,6 +361,8 @@ class BilliardRepository(
         // Bekor qilingan sessiyaning partiyalari hisobotga tushmasligi uchun o'chiramiz.
         db.sessionPartDao().deleteBySession(session.id)
         db.sessionDao().update(session.copy(status = "CANCELLED", endTime = now))
+        // Bekor qilingan sessiyaning eslatmalari ham o'chiriladi.
+        db.tableAlertDao().deleteBySession(session.id)
         // Stok qaytarilgan savdo hisobotda bar daromadi/foydasi bo'lib qolmasligi kerak.
         db.barSaleDao().cancelForSession(session.id, now)
         log("TABLE_STOP", "${session.tableName} sessiya bekor qilindi", 0.0)
@@ -551,6 +633,7 @@ class BilliardRepository(
                         .forEach { db.productDao().increaseStock(it.productId, it.qty) }
                 }
                 db.barSaleDao().cancelForSession(sessionId, now)
+                db.tableAlertDao().deleteBySession(sessionId)
                 db.sessionDao().update(
                     session.copy(status = "CANCELLED", endTime = session.endTime ?: now)
                 )

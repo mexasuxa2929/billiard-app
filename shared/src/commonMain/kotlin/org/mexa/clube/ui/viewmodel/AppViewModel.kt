@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.mexa.clube.data.entity.ALERT_KIND_SUM
+import org.mexa.clube.data.entity.ALERT_KIND_TIME
 import org.mexa.clube.data.entity.BarSaleItem
 import org.mexa.clube.data.entity.BilliardTable
 import org.mexa.clube.data.entity.Booking
@@ -22,15 +24,18 @@ import org.mexa.clube.data.entity.MovementLog
 import org.mexa.clube.data.entity.Note
 import org.mexa.clube.data.entity.Product
 import org.mexa.clube.data.entity.SessionPart
+import org.mexa.clube.data.entity.TableAlert
 import org.mexa.clube.data.entity.TableSession
 import org.mexa.clube.data.repository.BilliardRepository
 import org.mexa.clube.domain.Billing
 import org.mexa.clube.domain.ReportSummary
+import org.mexa.clube.domain.TableAlerts
 import org.mexa.clube.domain.buildCheckText
 import org.mexa.clube.domain.currentMillis
 import org.mexa.clube.domain.formatFileStamp
 import org.mexa.clube.domain.formatHourMinute
 import org.mexa.clube.domain.formatMoney
+import org.mexa.clube.domain.notifyAlert
 import org.mexa.clube.domain.startOfDay
 import org.mexa.clube.domain.startOfMonth
 import org.mexa.clube.domain.startOfWeek
@@ -54,7 +59,17 @@ data class TableUi(
     /** Joriy partiya summasi (hozircha). */
     val partSum: Double = 0.0,
     /** Yopilgan partiyalar ro'yxati. */
-    val parts: List<SessionPart> = emptyList()
+    val parts: List<SessionPart> = emptyList(),
+    /** Stolga qo'yilgan eslatmalar («budilnik»): summa yoki vaqt chegarasi. */
+    val alerts: List<TableAlert> = emptyList()
+)
+
+/** Bildirish berilgan eslatma — ekranda dialog ko'rsatiladi. */
+data class FiredAlertUi(
+    val alert: TableAlert,
+    val tableSum: Double,
+    val barSum: Double,
+    val firedAt: Long
 )
 
 class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
@@ -86,6 +101,8 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val notes: StateFlow<List<Note>> = repo.notes
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val tableAlerts: StateFlow<List<TableAlert>> = repo.tableAlerts
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     // StolId -> oxirgi yopilgan sessiya (bo'sh karta uchun)
     private val _lastClosed = MutableStateFlow<Map<Long, TableSession>>(emptyMap())
@@ -94,6 +111,12 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
 
     private val _error = MutableStateFlow<String?>(null)
     val error = _error.asStateFlow()
+
+    private val _firedAlerts = MutableStateFlow<List<FiredAlertUi>>(emptyList())
+    val firedAlerts: StateFlow<List<FiredAlertUi>> = _firedAlerts.asStateFlow()
+
+    /** Bir marta bildirilgan eslatmalar id'lari — takroriy signal/ovoz chiqmasligi uchun. */
+    private val firedAlertIds = mutableSetOf<Long>()
 
     private val _lastCheck = MutableStateFlow<CheckReceipt?>(null)
     val lastCheck = _lastCheck.asStateFlow()
@@ -188,6 +211,8 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
                 repo.ensureSeed(defaultPrice.value)
                 // Eski bazadagi stol savdolarini yangi hisobot qoidasiga moslaymiz.
                 repo.reconcileBarSales()
+                // Dastur yopilganda ochiq qolgan sessiyalar bo'lmasa — eski eslatmalarni tozalaymiz.
+                repo.cleanupAlerts()
                 val now = currentMillis()
                 shiftStart.value = repo.getOrCreateShiftStart(startOfDay(now) + 10L * 3600 * 1000)
                 exportDir.value = repo.getSetting("export_dir", "")
@@ -199,7 +224,7 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
         // Har soniyada timer yangilash + tables/openSessions o'zgarishini kuzatish
         viewModelScope.launch {
             kotlinx.coroutines.flow.combine(
-                tables, openSessions, _tick, _sessionBars, bookings, _lastClosed, _sessionParts
+                tables, openSessions, _tick, _sessionBars, bookings, _lastClosed, _sessionParts, tableAlerts
             ) { args ->
                 @Suppress("UNCHECKED_CAST")
                 val ts = args[0] as List<BilliardTable>
@@ -208,6 +233,7 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
                 val bs = args[4] as List<Booking>
                 val last = args[5] as Map<Long, TableSession>
                 val partsMap = args[6] as Map<Long, List<SessionPart>>
+                val alertsBySession = (args[7] as List<TableAlert>).groupBy { it.sessionId }
                 val now = currentMillis()
                 ts.map { t ->
                     val s = ss.firstOrNull { it.tableId == t.id }
@@ -231,7 +257,8 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
                             partCount = parts.size,
                             partStart = partStart,
                             partSum = partSum,
-                            parts = parts
+                            parts = parts,
+                            alerts = alertsBySession[s.id].orEmpty()
                         )
                     }
                 }
@@ -242,6 +269,8 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
             while (true) {
                 delay(1000)
                 _tick.value = currentMillis()
+                // Summa/vaqt chegaralari — har soniyada tekshiriladi.
+                checkAlerts()
                 // Bar yozuvlarini har 3 soniyada yangilab turamiz (stok/savdo o'zgarishi uchun)
                 if (++n % 3 == 0) refreshSessionBars()
             }
@@ -280,6 +309,93 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
     private fun refreshTablesUi() {
         // timer tick orqali avtomatik yangilanadi — qo'lda majburlash
         _tick.value = currentMillis()
+    }
+
+    // ---------- Eslatmalar (stol «budilniki») ----------
+
+    /** Summa chegarasi: stol hisobi (yoki stol + bar) shu summaga yetganda bildiriladi. */
+    fun addSumAlert(sessionId: Long, targetSum: Double, includeBar: Boolean) =
+        addAlert(sessionId, ALERT_KIND_SUM, targetSum = targetSum, includeBar = includeBar)
+
+    /** Vaqt chegarasi: aniq soat yoki «N daqiqadan keyin» kelganda bildiriladi. */
+    fun addTimeAlert(sessionId: Long, targetTime: Long) =
+        addAlert(sessionId, ALERT_KIND_TIME, targetTime = targetTime, includeBar = false)
+
+    private fun addAlert(
+        sessionId: Long,
+        kind: String,
+        targetSum: Double = 0.0,
+        targetTime: Long = 0L,
+        includeBar: Boolean = true
+    ) = viewModelScope.launch {
+        try {
+            val session = openSessions.value.firstOrNull { it.id == sessionId }
+                ?: throw IllegalStateException("Ochiq sessiya topilmadi")
+            repo.addAlert(session, kind, targetSum, targetTime, includeBar)
+        } catch (e: Exception) {
+            _error.value = e.message
+        }
+    }
+
+    fun deleteAlert(alert: TableAlert) = viewModelScope.launch {
+        try {
+            repo.deleteAlert(alert)
+            firedAlertIds -= alert.id
+            _firedAlerts.value = _firedAlerts.value.filterNot { it.alert.id == alert.id }
+        } catch (e: Exception) {
+            _error.value = e.message
+        }
+    }
+
+    /** Bildirishni yopish (operator «Tushundim» bosdi). */
+    fun acknowledgeAlert(alertId: Long) {
+        _firedAlerts.value = _firedAlerts.value.filterNot { it.alert.id == alertId }
+    }
+
+    /**
+     * Har soniyada eslatma chegaralarini tekshiradi. Yetgan bo'lsa — bir marta
+     * signal beradi, tray bildirishnomasi yuboradi va dialog navbatiga qo'yadi.
+     */
+    private suspend fun checkAlerts() {
+        val alerts = tableAlerts.value
+        if (alerts.isEmpty()) {
+            if (_firedAlerts.value.isNotEmpty()) _firedAlerts.value = emptyList()
+            if (firedAlertIds.isNotEmpty()) firedAlertIds.clear()
+            return
+        }
+        // O'chirilgan eslatmalar id'lari tozalanadi.
+        firedAlertIds.retainAll(alerts.map { it.id }.toSet())
+
+        val uiList = _tablesUi.value
+        val openSessionIds = uiList.mapNotNull { it.session?.id }.toSet()
+        if (_firedAlerts.value.any { it.alert.sessionId !in openSessionIds }) {
+            _firedAlerts.value = _firedAlerts.value.filter { it.alert.sessionId in openSessionIds }
+        }
+        if (openSessionIds.isEmpty()) return
+
+        val now = currentMillis()
+        val waiting = _firedAlerts.value.map { it.alert.id }.toSet()
+        for (ui in uiList) {
+            val session = ui.session ?: continue
+            for (alert in alerts) {
+                if (alert.sessionId != session.id) continue
+                if (alert.fired || alert.id in firedAlertIds || alert.id in waiting) continue
+                if (!TableAlerts.isReached(alert, ui.currentSum, ui.barSum, now)) continue
+                firedAlertIds += alert.id
+                try {
+                    repo.fireAlert(alert, now)
+                } catch (e: Exception) {
+                    _error.value = e.message
+                }
+                _firedAlerts.value = _firedAlerts.value + FiredAlertUi(
+                    alert = alert.copy(fired = true, firedAt = now),
+                    tableSum = ui.currentSum,
+                    barSum = ui.barSum,
+                    firedAt = now
+                )
+                notifyAlert("🔔 ${alert.tableName}", TableAlerts.eventMessage(alert, ui.currentSum, ui.barSum))
+            }
+        }
     }
 
     fun clearError() { _error.value = null }
@@ -330,7 +446,12 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
     }
 
     fun cancelSession(tableId: Long) = viewModelScope.launch {
-        try { repo.cancelSession(tableId); refreshTablesUi(); refreshSessionBars() } catch (e: Exception) { _error.value = e.message }
+        try {
+            repo.cancelSession(tableId)
+            // Bekor qilingan sessiyaning bildirishlari navbatdan chiqadi.
+            _firedAlerts.value = _firedAlerts.value.filterNot { it.alert.tableId == tableId }
+            refreshTablesUi(); refreshSessionBars()
+        } catch (e: Exception) { _error.value = e.message }
     }
 
     fun closeSession(tableId: Long, discount: Double, payment: String, onDone: (CheckReceipt) -> Unit = {}) =
@@ -351,6 +472,8 @@ class AppViewModel(private val repo: BilliardRepository) : ViewModel() {
                 // To'liq matn: sessiya bilan
                 val fullText = buildFullCheck(check, items, parts)
                 _lastCheckText.value = fullText
+                // Yopilgan stolning bildirishlari navbatdan chiqadi.
+                _firedAlerts.value = _firedAlerts.value.filterNot { it.alert.tableId == tableId }
                 refreshTablesUi()
                 refreshSessionBars()
                 refreshLastClosed()

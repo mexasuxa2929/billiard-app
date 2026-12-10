@@ -3,6 +3,7 @@ package org.mexa.clube.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,10 +54,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.mexa.clube.data.entity.ALERT_KIND_TIME
 import org.mexa.clube.data.entity.BilliardTable
 import org.mexa.clube.data.entity.Booking
 import org.mexa.clube.data.entity.TABLE_ZONES
+import org.mexa.clube.data.entity.TableAlert
 import org.mexa.clube.domain.Billing
+import org.mexa.clube.domain.TableAlerts
 import org.mexa.clube.domain.currentMillis
 import org.mexa.clube.domain.formatHourMinute
 import org.mexa.clube.domain.formatMoney
@@ -112,6 +117,7 @@ fun TablesScreen(vm: AppViewModel) {
     var quickBookTable by remember { mutableStateOf<BilliardTable?>(null) }
     var editBooking by remember { mutableStateOf<Booking?>(null) }
     var cancelBooking by remember { mutableStateOf<Booking?>(null) }
+    var alertsUi by remember { mutableStateOf<TableUi?>(null) }
 
     LaunchedEffect(Unit) { vm.loadReport(0) }
 
@@ -252,6 +258,7 @@ fun TablesScreen(vm: AppViewModel) {
                             onViewBar = { viewBarUi = ui },
                             onNewPart = { vm.startNewPart(ui.table.id) },
                             onViewParts = { partsUi = ui },
+                            onAlerts = { alertsUi = ui },
                             onEdit = { editTable = ui.table },
                             onDelete = { deleteTable = ui.table }
                         )
@@ -308,6 +315,19 @@ fun TablesScreen(vm: AppViewModel) {
     partsUi?.let { snapshot ->
         val live = tablesUi.firstOrNull { it.table.id == snapshot.table.id } ?: snapshot
         PartsDialog(ui = live, onDismiss = { partsUi = null })
+    }
+    alertsUi?.let { snapshot ->
+        val live = tablesUi.firstOrNull { it.table.id == snapshot.table.id } ?: snapshot
+        val session = live.session
+        if (session != null) {
+            TableAlertsDialog(
+                ui = live,
+                onDismiss = { alertsUi = null },
+                onAddSum = { sum, withBar -> vm.addSumAlert(session.id, sum, withBar) },
+                onAddTime = { target -> vm.addTimeAlert(session.id, target) },
+                onDelete = { vm.deleteAlert(it) }
+            )
+        }
     }
     closeUi?.let { ui ->
         CloseSessionDialog(ui = ui, onDismiss = { closeUi = null }) { discount, payment ->
@@ -453,6 +473,7 @@ private fun BusyCard(
     onViewBar: () -> Unit,
     onNewPart: () -> Unit,
     onViewParts: () -> Unit,
+    onAlerts: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -518,6 +539,34 @@ private fun BusyCard(
                     color = Pro.Amber, fontSize = 12.sp, fontWeight = FontWeight.Bold
                 )
             }
+            // 🔔 Eslatmalar: summa yoki vaqt chegarasiga yetganda bildiriladi
+            if (ui.alerts.isNotEmpty()) {
+                Column(
+                    Modifier.fillMaxWidth().background(Pro.Surface, RoundedCornerShape(8.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ui.alerts.forEach { alert -> AlertLine(alert = alert, ui = ui, now = now) }
+                }
+            }
+            val alertsPending = ui.alerts.count { !it.fired }
+            OutlinedButton(
+                onClick = onAlerts,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp, if (alertsPending > 0) Pro.Amber else Pro.CardBorder
+                )
+            ) {
+                Text(
+                    when {
+                        alertsPending > 0 -> "🔔 Eslatmalar ($alertsPending ta faol)"
+                        ui.alerts.isNotEmpty() -> "🔔 Eslatmalar (${ui.alerts.size})"
+                        else -> "🔔 Eslatma qo'shish (summa / vaqt)"
+                    },
+                    color = if (alertsPending > 0) Pro.Amber else Pro.TextDim,
+                    fontSize = 12.sp, fontWeight = FontWeight.Bold
+                )
+            }
             Row(
                 Modifier.fillMaxWidth()
                     .background(Pro.Surface, RoundedCornerShape(8.dp))
@@ -568,6 +617,34 @@ private fun BusyCard(
                     colors = ButtonDefaults.buttonColors(containerColor = Pro.Red, contentColor = Color.White)
                 ) { Text("✕ To'xtatish", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
             }
+        }
+    }
+}
+
+@Composable
+private fun AlertLine(alert: TableAlert, ui: TableUi, now: Long) {
+    val isTime = alert.kind == ALERT_KIND_TIME
+    val color = when {
+        alert.fired -> Pro.TextFaint
+        isTime -> Pro.Amber
+        else -> Pro.Green
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+        Column(Modifier.weight(1f)) {
+            Text(
+                (if (isTime) "⏰ " else "💰 ") + TableAlerts.describe(alert),
+                color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                TableAlerts.progressText(alert, ui.currentSum, ui.barSum, now),
+                color = Pro.TextFaint, fontSize = 10.sp
+            )
         }
     }
 }
@@ -828,6 +905,169 @@ private fun CloseSessionDialog(ui: TableUi, onDismiss: () -> Unit, onConfirm: (D
         },
         confirmButton = { Button(onClick = { onConfirm(discount.toDoubleOrNull() ?: 0.0, payment) }) { Text("Yopish + Chek") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Bekor") } }
+    )
+}
+
+/**
+ * Stol eslatmalari («budilnik»): summa yoki vaqt chegarasiga yetganda bildirish.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TableAlertsDialog(
+    ui: TableUi,
+    onDismiss: () -> Unit,
+    onAddSum: (Double, Boolean) -> Unit,
+    onAddTime: (Long) -> Unit,
+    onDelete: (TableAlert) -> Unit
+) {
+    val now = currentMillis()
+    var mode by remember { mutableStateOf(0) } // 0 — summa, 1 — vaqt (soat)
+    var sumText by remember { mutableStateOf("") }
+    var withBar by remember { mutableStateOf(true) }
+    var hoursText by remember { mutableStateOf("") }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    val totalSum = ui.currentSum + ui.barSum
+    // "2" yoki "1.5" soat kiritilsa — qachon signal berilishini ko'rsatamiz.
+    val hoursPreview: Long? = if (mode == 1) {
+        hoursText.replace(',', '.').toDoubleOrNull()?.takeIf { it > 0.0 }
+            ?.let { now + (it * 3_600_000.0).toLong() }
+    } else null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("🔔 ${ui.table.name} — eslatma (budilnik)") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Stol: ${formatMoney(ui.currentSum)} · Bar: ${formatMoney(ui.barSum)} · " +
+                        "Jami: ${formatMoney(totalSum)}",
+                    color = Pro.TextDim, fontSize = 11.sp
+                )
+                if (ui.alerts.isEmpty()) {
+                    Text("Hozircha eslatma yo'q.", color = Pro.TextFaint, fontSize = 12.sp)
+                } else {
+                    ui.alerts.forEach { alert ->
+                        Row(
+                            Modifier.fillMaxWidth().background(Pro.Surface, RoundedCornerShape(8.dp))
+                                .padding(start = 10.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    (if (alert.kind == ALERT_KIND_TIME) "⏰ " else "💰 ") +
+                                        TableAlerts.describe(alert),
+                                    color = if (alert.fired) Pro.TextFaint else Pro.TextMain,
+                                    fontSize = 12.sp, fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    TableAlerts.progressText(alert, ui.currentSum, ui.barSum, now),
+                                    color = if (alert.fired) Pro.TextFaint else Pro.Amber,
+                                    fontSize = 10.sp
+                                )
+                            }
+                            TextButton(onClick = { onDelete(alert) }) { Text("🗑", color = Pro.Red) }
+                        }
+                    }
+                }
+                HorizontalDivider(color = Pro.CardBorder)
+                Text("Yangi eslatma", color = Pro.TextMain, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CategoryPill("💰 Summa bo'yicha", mode == 0) { mode = 0; err = null }
+                    CategoryPill("⏰ Vaqt bo'yicha", mode == 1) { mode = 1; err = null }
+                }
+                if (mode == 0) {
+                    OutlinedTextField(
+                        sumText,
+                        { sumText = it.filter { c -> c.isDigit() } },
+                        label = { Text("Chegara summasi (so'm)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(50_000L, 100_000L, 150_000L, 200_000L, 300_000L).forEach { v ->
+                            CategoryPill("${v / 1000} ming", sumText == v.toString()) { sumText = v.toString() }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = withBar, onCheckedChange = { withBar = it },
+                            colors = CheckboxDefaults.colors(checkedColor = Pro.Green)
+                        )
+                        Text("Bar hisobini ham qo'shish", color = Pro.TextDim, fontSize = 12.sp)
+                    }
+                    Text(
+                        "Hozirgi hisob: ${formatMoney(if (withBar) totalSum else ui.currentSum)}",
+                        color = Pro.TextFaint, fontSize = 10.sp
+                    )
+                } else {
+                    // Vaqt chegarasi soat bilan kiritiladi: 1, 2, 1.5 ...
+                    OutlinedTextField(
+                        hoursText,
+                        { hoursText = it.filter { c -> c.isDigit() || c == '.' || c == ',' } },
+                        label = { Text("Necha soatga (masalan 2 yoki 1.5)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("1", "1.5", "2", "3", "4", "6").forEach { h ->
+                            CategoryPill("$h soat", hoursText == h) { hoursText = h }
+                        }
+                    }
+                    if (hoursPreview != null) {
+                        Text(
+                            "→ ${formatHourMinute(hoursPreview)} da bildiriladi",
+                            color = Pro.Amber, fontSize = 11.sp
+                        )
+                    } else {
+                        Text(
+                            "Kiritilgan soat o'tgach ovozli signal va bildirishnoma beriladi.",
+                            color = Pro.TextFaint, fontSize = 10.sp
+                        )
+                    }
+                }
+                if (err != null) Text(err!!, color = Pro.Red, fontSize = 12.sp)
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                err = null
+                if (mode == 0) {
+                    val v = sumText.toDoubleOrNull()
+                    if (v == null || v <= 0.0) {
+                        err = "Summani kiriting (masalan 100000)"
+                        return@Button
+                    }
+                    if (v <= (if (withBar) totalSum else ui.currentSum)) {
+                        err = "Bu summa allaqachon o'tgan — kattaroq summa kiriting"
+                        return@Button
+                    }
+                    onAddSum(v, withBar)
+                    sumText = ""
+                } else {
+                    val hours = hoursText.replace(',', '.').toDoubleOrNull()
+                    if (hours == null || hours <= 0.0) {
+                        err = "Soatni kiriting (masalan 2 yoki 1.5)"
+                        return@Button
+                    }
+                    if (hours > 24.0 * 7) {
+                        err = "Juda uzoq — 168 soatdan (7 kundan) oshmasin"
+                        return@Button
+                    }
+                    onAddTime(currentMillis() + (hours * 3_600_000.0).toLong())
+                    hoursText = ""
+                }
+            }) { Text("＋ Qo'shish") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Yopish") } }
     )
 }
 

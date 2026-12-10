@@ -81,6 +81,40 @@ data class SessionPart(
     val amount: Double = 0.0
 )
 
+/**
+ * Stol uchun «budilnik» (eslatma): operator belgilagan summa yoki vaqt chegarasiga
+ * yetganda dastur ovozli/bildirishnoma orqali xabar beradi.
+ *
+ * Eslatma sessiyaga bog'lanadi — sessiya yakunlanganda o'chiriladi.
+ */
+@Entity(
+    tableName = "table_alerts",
+    indices = [Index(value = ["sessionId"])]
+)
+data class TableAlert(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: Long,
+    val tableId: Long,
+    val tableName: String = "",
+    /** [ALERT_KIND_SUM] — summa chegarasi, [ALERT_KIND_TIME] — vaqt chegarasi. */
+    val kind: String = ALERT_KIND_SUM,
+    /** [ALERT_KIND_SUM] uchun: shu summaga yetganda bildiriladi. */
+    val targetSum: Double = 0.0,
+    /** [ALERT_KIND_TIME] uchun: shu vaqtda (epoch millis) bildiriladi. */
+    val targetTime: Long = 0L,
+    /** Summa chegarasiga bar hisobini ham qo'shish. */
+    @ColumnInfo(defaultValue = "1")
+    val includeBar: Boolean = true,
+    val createdAt: Long = 0L,
+    /** Bildirish berilganmi (qayta-qayta ovoz chiqarmasligi uchun). */
+    @ColumnInfo(defaultValue = "0")
+    val fired: Boolean = false,
+    val firedAt: Long? = null
+)
+
+const val ALERT_KIND_SUM = "SUM"
+const val ALERT_KIND_TIME = "TIME"
+
 @Entity(tableName = "products")
 data class Product(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -135,7 +169,7 @@ data class CheckReceipt(
 data class MovementLog(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val timestamp: Long,
-    val type: String, // TABLE_START, TABLE_STOP, BAR_SALE, PRODUCT, EXPENSE, NOTE, SYSTEM
+    val type: String, // TABLE_START, TABLE_STOP, BAR_SALE, PRODUCT, EXPENSE, NOTE, ALERT, SYSTEM
     val description: String,
     val amount: Double = 0.0
 )

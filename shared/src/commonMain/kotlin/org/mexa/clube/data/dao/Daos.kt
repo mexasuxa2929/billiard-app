@@ -18,6 +18,7 @@ import org.mexa.clube.data.entity.MovementLog
 import org.mexa.clube.data.entity.Note
 import org.mexa.clube.data.entity.Product
 import org.mexa.clube.data.entity.SessionPart
+import org.mexa.clube.data.entity.TableAlert
 import org.mexa.clube.data.entity.TableSession
 
 @Dao
@@ -84,6 +85,32 @@ interface SessionPartDao {
 
     @Query("SELECT COUNT(*) FROM session_parts WHERE sessionId = :sessionId")
     suspend fun countBySession(sessionId: Long): Int
+}
+
+/** Stol «budilniklari»: summa yoki vaqt chegarasiga yetganda bildirish. */
+@Dao
+interface TableAlertDao {
+    @Query("SELECT * FROM table_alerts ORDER BY id")
+    fun observeAll(): Flow<List<TableAlert>>
+
+    @Query("SELECT * FROM table_alerts WHERE sessionId = :sessionId ORDER BY id")
+    suspend fun getBySession(sessionId: Long): List<TableAlert>
+
+    @Insert
+    suspend fun insert(alert: TableAlert): Long
+
+    @Query("DELETE FROM table_alerts WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM table_alerts WHERE sessionId = :sessionId")
+    suspend fun deleteBySession(sessionId: Long)
+
+    @Query("UPDATE table_alerts SET fired = 1, firedAt = :at WHERE id = :id")
+    suspend fun markFired(id: Long, at: Long)
+
+    /** Ochiq sessiyasi yo'q (bekor qilingan/yopilgan) eslatmalarni tozalash. */
+    @Query("DELETE FROM table_alerts WHERE sessionId NOT IN (SELECT id FROM sessions WHERE status = 'OPEN')")
+    suspend fun deleteOrphans()
 }
 
 @Dao
